@@ -1,0 +1,4 @@
+Bonjour.
+Ceci est le premier fichier de test TCP.
+Le service de lecture fonctionne correctement.
+Ce fichier est utilise pour verifier le service de lecture.
