@@ -1,37 +1,9 @@
-========================================
-       TEST MULTICLIENT / MULTISERVEUR
-========================================
+MULTICLIENT / MULTISERVEUR
 
-[REUSSI] Connexion serveur Date
+[REUSSI] Acces simultane aux quatre serveurs
+       Trois clients accedent au serveur DATE.
 
-[REUSSI] Connexion serveur Liste
-
-[REUSSI] Connexion serveur Contenu
-
-[REUSSI] Connexion serveur Temps
-
-[REUSSI] Authentification
-
-[REUSSI] Service date et heure
-       05/12/2026 15:45:27
-
-[REUSSI] Service liste des fichiers
-       .
-..
-bin
-client.c
-Makefile
-serveur.c
-
-
-[ECHEC] Service lecture fichier
-       Erreur de communication ou resultat inattendu
-
-[REUSSI] Service temps ecoule
-       Temps ecoule depuis la connexion : 0 secondes.
 
 ========================================
-              RESULTATS
-========================================
-Tests reussis : 8
-Tests echoues : 1
+Tests reussis : 1
+Tests echoues : 0

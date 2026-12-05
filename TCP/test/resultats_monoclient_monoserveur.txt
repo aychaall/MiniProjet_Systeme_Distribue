@@ -1,0 +1,11 @@
+========================================
+       MONOCLIENT / MONOSERVEUR
+========================================
+
+[REUSSI] Deux clients traites successivement
+
+========================================
+              RESULTATS
+========================================
+Tests reussis : 1
+Tests echoues : 0

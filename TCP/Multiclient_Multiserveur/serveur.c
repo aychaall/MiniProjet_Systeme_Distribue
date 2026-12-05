@@ -3,34 +3,38 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
 #include <time.h>
 #include <dirent.h>
 #include <signal.h>
-#include <errno.h>
-#include <sys/types.h>
 #include <sys/socket.h>
-#include <sys/wait.h>
 #include <netinet/in.h>
 
 #include "protocole.h"
 #include "authentification.h"
 
-#define PORT_DATE 5001
-#define PORT_LISTE 5002
-#define PORT_CONTENU 5003
-#define PORT_TEMPS 5004
+#define NB_SERVEURS 4
 
-int lire_complet(int socket, void *buffer, int taille)
+int ports[] = {5001, 5002, 5003, 5004};
+
+char *noms[] = {"date", "liste", "contenu", "temps"};
+
+int services[] = {
+    SERVICE_DATE,
+    SERVICE_LISTE,
+    SERVICE_CONTENU,
+    SERVICE_TEMPS
+};
+
+int lire_complet(int sock, void *buffer, int taille)
 {
-    int total = 0;
-    int n;
+    int total = 0, n;
 
     while (total < taille) {
-        n = read(socket, (char *)buffer + total, taille - total);
+        n = read(sock, (char *)buffer + total, taille - total);
 
         if (n < 0 && errno == EINTR)
             continue;
-
         if (n <= 0)
             return n;
 
@@ -40,18 +44,15 @@ int lire_complet(int socket, void *buffer, int taille)
     return total;
 }
 
-int ecrire_complet(int socket, const void *buffer, int taille)
+int ecrire_complet(int sock, const void *buffer, int taille)
 {
-    int total = 0;
-    int n;
+    int total = 0, n;
 
     while (total < taille) {
-        n = write(socket, (const char *)buffer + total,
-                  taille - total);
+        n = write(sock, (const char *)buffer + total, taille - total);
 
         if (n < 0 && errno == EINTR)
             continue;
-
         if (n <= 0)
             return n;
 
@@ -65,15 +66,11 @@ int envoyer_reponse(int client, const char *message)
 {
     int taille = strlen(message);
 
-    if (!ecrire_complet(client, &taille, sizeof(int)))
-        return 0;
-
-    if (!ecrire_complet(client, message, taille))
-        return 0;
-
-    return 1;
+    return ecrire_complet(client, &taille, sizeof(int)) > 0 &&
+           ecrire_complet(client, message, taille) > 0;
 }
 
+/* Service Date */
 int service_date(int client)
 {
     time_t maintenant = time(NULL);
@@ -83,195 +80,169 @@ int service_date(int client)
     if (date == NULL)
         return envoyer_reponse(client, "Erreur de date.");
 
-    strftime(resultat, sizeof(resultat),
-             "%d/%m/%Y %H:%M:%S", date);
+    strftime(resultat, sizeof(resultat), "%d/%m/%Y %H:%M:%S", date);
 
     return envoyer_reponse(client, resultat);
 }
 
+/* Service Liste */
 int service_liste(int client)
 {
-    DIR *repertoire;
+    DIR *rep = opendir(".");
     struct dirent *element;
     char resultat[TAILLE_REPONSE] = "";
-    int longueur;
+    size_t longueur;
 
-    repertoire = opendir(".");
+    if (rep == NULL)
+        return envoyer_reponse(client, "Impossible d'ouvrir le repertoire.");
 
-    if (repertoire == NULL)
-        return envoyer_reponse(client,
-                               "Impossible d'ouvrir le repertoire.");
-
-    while ((element = readdir(repertoire)) != NULL) {
+    while ((element = readdir(rep)) != NULL) {
         longueur = strlen(resultat);
 
-        if (longueur + strlen(element->d_name) + 2
-            < sizeof(resultat)) {
-            strcat(resultat, element->d_name);
-            strcat(resultat, "\n");
-        }
+        if (longueur + strlen(element->d_name) + 2 < sizeof(resultat))
+            snprintf(resultat + longueur, sizeof(resultat) - longueur,
+                     "%s\n", element->d_name);
     }
 
-    closedir(repertoire);
+    closedir(rep);
 
     if (resultat[0] == '\0')
-        strcpy(resultat, "Le repertoire est vide.");
+        strcpy(resultat, "Repertoire vide.");
 
     return envoyer_reponse(client, resultat);
 }
 
+/* Service Contenu */
 int service_contenu(int client)
 {
-    char nom_fichier[TAILLE_NOM_FICHIER];
+    char nom[TAILLE_NOM_FICHIER] = {0};
     char resultat[TAILLE_REPONSE];
-
     FILE *fichier;
     size_t taille;
 
-    memset(nom_fichier, 0, sizeof(nom_fichier));
-
-    if (lire_complet(client, nom_fichier,
-                     sizeof(nom_fichier)) <= 0)
+    if (lire_complet(client, nom, sizeof(nom)) <= 0)
         return 0;
 
-    if (memchr(nom_fichier, '\0', sizeof(nom_fichier)) == NULL)
+    if (memchr(nom, '\0', sizeof(nom)) == NULL)
         return envoyer_reponse(client, "Nom de fichier invalide.");
 
-    fichier = fopen(nom_fichier, "r");
+    fichier = fopen(nom, "r");
 
     if (fichier == NULL)
-        return envoyer_reponse(client,
-                               "Impossible d'ouvrir ce fichier.");
+        return envoyer_reponse(client, "Impossible d'ouvrir ce fichier.");
 
     taille = fread(resultat, 1, sizeof(resultat) - 1, fichier);
     resultat[taille] = '\0';
 
     if (ferror(fichier))
-        strcpy(resultat, "Erreur pendant la lecture du fichier.");
+        strcpy(resultat, "Erreur de lecture.");
     else if (taille == 0)
-        strcpy(resultat, "Le fichier est vide.");
+        strcpy(resultat, "Fichier vide.");
 
     fclose(fichier);
 
     return envoyer_reponse(client, resultat);
 }
 
+/* Service Temps */
 int service_temps(int client, time_t debut)
 {
     char resultat[100];
-    long secondes = (long)difftime(time(NULL), debut);
 
     snprintf(resultat, sizeof(resultat),
-             "Temps ecoule depuis la connexion : %ld secondes.",
-             secondes);
+             "Temps ecoule : %ld secondes.",
+             (long)difftime(time(NULL), debut));
 
     return envoyer_reponse(client, resultat);
 }
 
-/* Traiter un client dans le processus fils */
+/* Traitement d'un client */
 void traiter_client(int client, int service)
 {
-    struct Identifiants id;
-    int resultat;
-    int choix;
-    time_t debut;
-
-    memset(&id, 0, sizeof(id));
+    struct Identifiants id = {0};
+    int resultat, choix;
+    time_t debut = time(NULL);
 
     if (lire_complet(client, &id, sizeof(id)) <= 0)
         return;
 
-    if (memchr(id.utilisateur, '\0', sizeof(id.utilisateur)) == NULL ||
-        memchr(id.motdepasse, '\0', sizeof(id.motdepasse)) == NULL) {
-        resultat = 0;
-    } else {
-        resultat = verifier_utilisateur(id.utilisateur, id.motdepasse);
-    }
+    resultat =
+        memchr(id.utilisateur, '\0', sizeof(id.utilisateur)) != NULL &&
+        memchr(id.motdepasse, '\0', sizeof(id.motdepasse)) != NULL
+        ? verifier_utilisateur(id.utilisateur, id.motdepasse) : 0;
 
     memset(&id, 0, sizeof(id));
 
-    if (!ecrire_complet(client, &resultat, sizeof(int)))
-        return;
-
-    if (!resultat) {
-        printf("PID %d : authentification refusee.\n", getpid());
+    if (ecrire_complet(client, &resultat, sizeof(int)) <= 0 || !resultat) {
+        printf("Authentification refusee.\n");
         return;
     }
 
-    printf("PID %d : client authentifie.\n", getpid());
+    printf("Client authentifie. PID : %d\n", getpid());
 
-    debut = time(NULL);
+    while (lire_complet(client, &choix, sizeof(int)) > 0) {
+        int ok = 1;
 
-    while (1) {
-        if (lire_complet(client, &choix, sizeof(int)) <= 0)
+        if (choix == SERVICE_FIN)
             break;
-
-        if (choix == SERVICE_FIN) {
-            printf("PID %d : client deconnecte.\n", getpid());
-            break;
-        }
 
         if (choix != service) {
-            if (!envoyer_reponse(client, "Service non disponible sur ce serveur."))
-                break;
-            continue;
+            ok = envoyer_reponse(client, "Service non disponible.");
+        }
+        else {
+            switch (service) {
+                case SERVICE_DATE:
+                    ok = service_date(client);
+                    break;
+
+                case SERVICE_LISTE:
+                    ok = service_liste(client);
+                    break;
+
+                case SERVICE_CONTENU:
+                    ok = service_contenu(client);
+                    break;
+
+                case SERVICE_TEMPS:
+                    ok = service_temps(client, debut);
+                    break;
+            }
         }
 
-        switch (service) {
-            case SERVICE_DATE:
-                if (!service_date(client))
-                    return;
-                break;
-
-            case SERVICE_LISTE:
-                if (!service_liste(client))
-                    return;
-                break;
-
-            case SERVICE_CONTENU:
-                if (!service_contenu(client))
-                    return;
-                break;
-
-            case SERVICE_TEMPS:
-                if (!service_temps(client, debut))
-                    return;
-                break;
-        }
+        if (!ok)
+            break;
     }
+
+    printf("Client deconnecte. PID : %d\n", getpid());
 }
 
-/* Choisir le service et son port */
 int main(int argc, char *argv[])
 {
-    int serveur, client;
-    int port, service;
+    int serveur, client, i, service = 0, port = 0;
     int option = 1;
-    struct sockaddr_in adresse;
+    struct sockaddr_in adresse = {0};
     pid_t pid;
 
+    /* Choisir le serveur */
     if (argc != 2) {
         printf("Utilisation : %s date|liste|contenu|temps\n", argv[0]);
         return 1;
     }
 
-    if (strcmp(argv[1], "date") == 0) {
-        service = SERVICE_DATE;
-        port = PORT_DATE;
-    } else if (strcmp(argv[1], "liste") == 0) {
-        service = SERVICE_LISTE;
-        port = PORT_LISTE;
-    } else if (strcmp(argv[1], "contenu") == 0) {
-        service = SERVICE_CONTENU;
-        port = PORT_CONTENU;
-    } else if (strcmp(argv[1], "temps") == 0) {
-        service = SERVICE_TEMPS;
-        port = PORT_TEMPS;
-    } else {
+    for (i = 0; i < NB_SERVEURS; i++) {
+        if (strcmp(argv[1], noms[i]) == 0) {
+            service = services[i];
+            port = ports[i];
+            break;
+        }
+    }
+
+    if (port == 0) {
         printf("Service inconnu.\n");
         return 1;
     }
 
+    /* Creation du serveur */
     serveur = socket(AF_INET, SOCK_STREAM, 0);
 
     if (serveur < 0) {
@@ -279,33 +250,24 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    setsockopt(serveur, SOL_SOCKET, SO_REUSEADDR,
-               &option, sizeof(option));
+    setsockopt(serveur, SOL_SOCKET, SO_REUSEADDR, &option, sizeof(option));
 
-    memset(&adresse, 0, sizeof(adresse));
     adresse.sin_family = AF_INET;
     adresse.sin_port = htons(port);
     adresse.sin_addr.s_addr = INADDR_ANY;
 
-    if (bind(serveur, (struct sockaddr *)&adresse,
-             sizeof(adresse)) < 0) {
-        perror("Erreur bind");
-        close(serveur);
-        return 1;
-    }
-
-    if (listen(serveur, 5) < 0) {
-        perror("Erreur listen");
+    if (bind(serveur, (struct sockaddr *)&adresse, sizeof(adresse)) < 0 ||
+        listen(serveur, 5) < 0) {
+        perror("Erreur serveur");
         close(serveur);
         return 1;
     }
 
     signal(SIGCHLD, SIG_IGN);
 
-    printf("====================================\n");
-    printf(" SERVEUR %s - PORT %d\n", argv[1], port);
-    printf("====================================\n");
+    printf("Serveur %s demarre sur le port %d.\n", argv[1], port);
 
+    /* Accepter plusieurs clients */
     while (1) {
         printf("En attente d'un client...\n");
 
@@ -324,14 +286,16 @@ int main(int argc, char *argv[])
         if (pid < 0) {
             perror("Erreur fork");
             close(client);
-        } else if (pid == 0) {
+        }
+        else if (pid == 0) {
             close(serveur);
             traiter_client(client, service);
             close(client);
             exit(0);
-        } else {
+        }
+        else {
             close(client);
-            printf("Processus fils cree : PID %d\n", pid);
+            printf("Nouveau client. PID : %d\n", pid);
         }
     }
 
