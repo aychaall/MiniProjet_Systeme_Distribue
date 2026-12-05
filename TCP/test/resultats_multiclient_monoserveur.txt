@@ -1,42 +1,8 @@
-========================================
-       TEST MULTICLIENT / MONOSERVEUR
-========================================
+MULTICLIENT / MONOSERVEUR
 
-[REUSSI] Connexion au serveur
+[ECHEC] Acces simultane de deux clients
 
-[REUSSI] Authentification
-
-[REUSSI] Service date et heure
-       05/12/2026 15:56:14
-
-[REUSSI] Service liste des fichiers
-       .
-..
-fichier1.txt
-Makefile
-resultats_multiclient_monoserveur.txt
-resultats_multiclient_multiserveur.txt
-test_commun.h
-test_monoclient_monoserveur
-test_monoclient_monoserveur.c
-test_multiclient_monoserveur
-test_multiclient_monoserveur.c
-test_multiclient_multiserveur
-test_multiclient_multiserveur.c
-
-
-[REUSSI] Service lecture fichier
-       Bonjour.
-Ceci est le premier fichier de test TCP.
-Le service de lecture fonctionne correctement.
-Ce fichier est utilise pour verifier le service de lecture.
-
-
-[REUSSI] Service temps ecoule
-       Temps ecoule depuis la connexion : 0 secondes.
 
 ========================================
-              RESULTATS
-========================================
-Tests reussis : 6
-Tests echoues : 0
+Tests reussis : 0
+Tests echoues : 1

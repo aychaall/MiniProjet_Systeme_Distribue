@@ -8,105 +8,77 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/socket.h>
-#include <sys/wait.h>
 #include <netinet/in.h>
 
 #include "protocole.h"
 #include "authentification.h"
 
-/* Lire exactement le nombre d'octets demande */
 int lire_complet(int socket, void *buffer, int taille)
 {
-    int total = 0;
-    int n;
+    int total = 0, n;
 
     while (total < taille) {
         n = read(socket, (char *)buffer + total, taille - total);
-
-        if (n <= 0)
-            return n;
-
+        if (n <= 0) return n;
         total += n;
     }
 
     return total;
 }
 
-/* Envoyer exactement le nombre d'octets demande */
 int ecrire_complet(int socket, const void *buffer, int taille)
 {
-    int total = 0;
-    int n;
+    int total = 0, n;
 
     while (total < taille) {
-        n = write(socket, (const char *)buffer + total,
-                  taille - total);
-
-        if (n <= 0)
-            return n;
-
+        n = write(socket, (const char *)buffer + total, taille - total);
+        if (n <= 0) return n;
         total += n;
     }
 
     return total;
 }
 
-/* Envoyer une reponse au client */
 int envoyer_reponse(int client, const char *message)
 {
     int taille = strlen(message);
 
-    if (ecrire_complet(client, &taille, sizeof(int)) <= 0)
-        return 0;
-
-    if (ecrire_complet(client, message, taille) <= 0)
-        return 0;
-
-    return 1;
+    return ecrire_complet(client, &taille, sizeof(int)) > 0 &&
+           ecrire_complet(client, message, taille) > 0;
 }
 
-/* SERVICE 1 : Date et heure */
+/* Service 1 : Date et heure */
 int service_date(int client)
 {
-    time_t maintenant;
-    struct tm *date;
+    time_t maintenant = time(NULL);
+    struct tm *date = localtime(&maintenant);
     char resultat[100];
-
-    maintenant = time(NULL);
-    date = localtime(&maintenant);
 
     if (date == NULL)
         return envoyer_reponse(client, "Erreur de date.");
 
-    strftime(resultat, sizeof(resultat),
-             "%d/%m/%Y %H:%M:%S", date);
+    strftime(resultat, sizeof(resultat), "%d/%m/%Y %H:%M:%S", date);
 
     return envoyer_reponse(client, resultat);
 }
 
-/* SERVICE 2 : Liste des fichiers */
+/* Service 2 : Liste des fichiers */
 int service_liste(int client)
 {
-    DIR *repertoire;
+    DIR *repertoire = opendir(".");
     struct dirent *element;
     char resultat[TAILLE_REPONSE] = "";
-    int longueur;
-
-    repertoire = opendir(".");
+    size_t longueur;
 
     if (repertoire == NULL)
         return envoyer_reponse(client, "Impossible d'ouvrir le repertoire.");
 
     while ((element = readdir(repertoire)) != NULL) {
-
         longueur = strlen(resultat);
 
-        if (longueur + strlen(element->d_name) + 2
-            < sizeof(resultat)) {
-
-            strcat(resultat, element->d_name);
-            strcat(resultat, "\n");
-        }
+        if (longueur + strlen(element->d_name) + 2 < sizeof(resultat))
+            snprintf(resultat + longueur, sizeof(resultat) - longueur,
+                     "%s\n", element->d_name);
     }
 
     closedir(repertoire);
@@ -117,19 +89,15 @@ int service_liste(int client)
     return envoyer_reponse(client, resultat);
 }
 
-/* SERVICE 3 : Contenu d'un fichier */
+/* Service 3 : Lecture d'un fichier */
 int service_contenu(int client)
 {
-    char nom_fichier[TAILLE_NOM_FICHIER];
+    char nom_fichier[TAILLE_NOM_FICHIER] = {0};
     char resultat[TAILLE_REPONSE];
-
     FILE *fichier;
     size_t taille;
 
-    memset(nom_fichier, 0, sizeof(nom_fichier));
-
-    if (lire_complet(client, nom_fichier,
-                     sizeof(nom_fichier)) <= 0)
+    if (lire_complet(client, nom_fichier, sizeof(nom_fichier)) <= 0)
         return 0;
 
     if (memchr(nom_fichier, '\0', sizeof(nom_fichier)) == NULL)
@@ -144,7 +112,7 @@ int service_contenu(int client)
     resultat[taille] = '\0';
 
     if (ferror(fichier))
-        strcpy(resultat, "Erreur pendant la lecture du fichier.");
+        strcpy(resultat, "Erreur pendant la lecture.");
     else if (taille == 0)
         strcpy(resultat, "Le fichier est vide.");
 
@@ -153,101 +121,78 @@ int service_contenu(int client)
     return envoyer_reponse(client, resultat);
 }
 
-/* SERVICE 4 : Temps depuis la connexion */
+/* Service 4 : Temps depuis connexion */
 int service_temps(int client, time_t debut)
 {
-    time_t maintenant = time(NULL);
-    long secondes = (long)difftime(maintenant, debut);
     char resultat[100];
 
     snprintf(resultat, sizeof(resultat),
-             "Temps ecoule depuis la connexion : %ld secondes.",
-             secondes);
+             "Temps ecoule : %ld secondes.",
+             (long)difftime(time(NULL), debut));
 
     return envoyer_reponse(client, resultat);
 }
 
-/* Traiter un client dans son processus fils */
+/* Traitement d'un client */
 void traiter_client(int client)
 {
     struct Identifiants id;
-    int resultat;
-    int choix;
+    int resultat, choix;
     time_t debut;
 
-    /* Authentification */
     memset(&id, 0, sizeof(id));
 
     if (lire_complet(client, &id, sizeof(id)) <= 0)
         return;
 
-    if (memchr(id.utilisateur, '\0', sizeof(id.utilisateur)) == NULL ||
-        memchr(id.motdepasse, '\0', sizeof(id.motdepasse)) == NULL) {
-
-        resultat = 0;
-
-    } else {
-
-        resultat = verifier_utilisateur(
-            id.utilisateur,
-            id.motdepasse
-        );
-    }
+    resultat =
+        memchr(id.utilisateur, '\0', sizeof(id.utilisateur)) != NULL &&
+        memchr(id.motdepasse, '\0', sizeof(id.motdepasse)) != NULL
+        ? verifier_utilisateur(id.utilisateur, id.motdepasse) : 0;
 
     memset(&id, 0, sizeof(id));
 
-    if (ecrire_complet(client, &resultat, sizeof(int)) <= 0)
-        return;
-
-    if (!resultat) {
-        printf("PID %d : authentification refusee.\n", getpid());
+    if (ecrire_complet(client, &resultat, sizeof(int)) <= 0 || !resultat) {
+        printf("Authentification refusee.\n");
         return;
     }
 
-    printf("PID %d : authentification reussie.\n", getpid());
-
+    printf("Authentification reussie. PID : %d\n", getpid());
     debut = time(NULL);
 
-    /* Menu complet des services */
-    while (1) {
-
-        if (lire_complet(client, &choix, sizeof(int)) <= 0) {
-            printf("PID %d : client deconnecte.\n", getpid());
-            break;
-        }
+    while (lire_complet(client, &choix, sizeof(int)) > 0) {
+        int ok = 1;
 
         switch (choix) {
-
             case SERVICE_DATE:
-                if (!service_date(client))
-                    return;
+                ok = service_date(client);
                 break;
 
             case SERVICE_LISTE:
-                if (!service_liste(client))
-                    return;
+                ok = service_liste(client);
                 break;
 
             case SERVICE_CONTENU:
-                if (!service_contenu(client))
-                    return;
+                ok = service_contenu(client);
                 break;
 
             case SERVICE_TEMPS:
-                if (!service_temps(client, debut))
-                    return;
+                ok = service_temps(client, debut);
                 break;
 
             case SERVICE_FIN:
-                printf("PID %d : fin de session.\n", getpid());
+                printf("Fin de session. PID : %d\n", getpid());
                 return;
 
             default:
-                if (!envoyer_reponse(client, "Choix invalide."))
-                    return;
-                break;
+                ok = envoyer_reponse(client, "Choix invalide.");
         }
+
+        if (!ok)
+            break;
     }
+
+    printf("Client deconnecte. PID : %d\n", getpid());
 }
 
 /* Programme principal */
@@ -256,6 +201,7 @@ int main(void)
     int serveur, client;
     struct sockaddr_in adresse;
     pid_t pid;
+    int option = 1;
 
     serveur = socket(AF_INET, SOCK_STREAM, 0);
 
@@ -264,35 +210,26 @@ int main(void)
         return 1;
     }
 
-    memset(&adresse, 0, sizeof(adresse));
+    setsockopt(serveur, SOL_SOCKET, SO_REUSEADDR, &option, sizeof(option));
 
+    memset(&adresse, 0, sizeof(adresse));
     adresse.sin_family = AF_INET;
     adresse.sin_port = htons(PORT);
     adresse.sin_addr.s_addr = INADDR_ANY;
 
-    if (bind(serveur, (struct sockaddr *)&adresse,
-             sizeof(adresse)) < 0) {
-
-        perror("Erreur bind");
-        close(serveur);
-        return 1;
-    }
-
-    if (listen(serveur, 5) < 0) {
-        perror("Erreur listen");
+    if (bind(serveur, (struct sockaddr *)&adresse, sizeof(adresse)) < 0 ||
+        listen(serveur, 5) < 0) {
+        perror("Erreur serveur");
         close(serveur);
         return 1;
     }
 
     signal(SIGCHLD, SIG_IGN);
 
-    printf("========================================\n");
-    printf(" SERVEUR TCP MULTICLIENT MULTISERVICE\n");
-    printf("========================================\n");
+    printf("Serveur TCP multiclient demarre sur le port %d.\n", PORT);
 
     while (1) {
-
-        printf("\nEn attente d'un nouveau client...\n");
+        printf("\nEn attente d'un client...\n");
 
         client = accept(serveur, NULL, NULL);
 
@@ -301,35 +238,24 @@ int main(void)
             continue;
         }
 
-        printf("Nouveau client connecte.\n");
-
         pid = fork();
 
         if (pid < 0) {
-
             perror("Erreur fork");
             close(client);
-
-        } else if (pid == 0) {
-
-            /* Processus fils */
+        }
+        else if (pid == 0) {
             close(serveur);
-
             traiter_client(client);
-
             close(client);
             exit(0);
-
-        } else {
-
-            /* Processus pere */
+        }
+        else {
             close(client);
-
-            printf("Processus fils cree : PID %d\n", pid);
+            printf("Nouveau processus : PID %d\n", pid);
         }
     }
 
     close(serveur);
-
     return 0;
 }

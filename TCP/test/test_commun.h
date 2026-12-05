@@ -21,53 +21,206 @@ static FILE *rapport;
 static int reussis = 0;
 static int echoues = 0;
 
-/* Envoyer tous les octets */
-static int envoyer(int sock, const void *donnees, size_t taille)
+static int envoyer(int sock, const void *data, size_t taille)
 {
-    const char *p = donnees;
+    const char *p = data;
     size_t total = 0;
 
     while (total < taille) {
         ssize_t n = write(sock, p + total, taille - total);
-
-        if (n <= 0)
-            return 0;
-
-        total += (size_t)n;
+        if (n <= 0) return 0;
+        total += n;
     }
 
     return 1;
 }
 
-/* Recevoir tous les octets */
-static int recevoir(int sock, void *donnees, size_t taille)
+static int recevoir(int sock, void *data, size_t taille)
 {
-    char *p = donnees;
+    char *p = data;
     size_t total = 0;
 
     while (total < taille) {
         ssize_t n = read(sock, p + total, taille - total);
-
-        if (n <= 0)
-            return 0;
-
-        total += (size_t)n;
+        if (n <= 0) return 0;
+        total += n;
     }
 
     return 1;
 }
 
-/* Afficher et enregistrer un resultat */
+static int ouvrir_rapport(const char *fichier, const char *titre)
+{
+    rapport = fopen(fichier, "w");
+
+    if (!rapport) {
+        perror("Erreur rapport");
+        return 0;
+    }
+
+    printf("\n========================================\n");
+    printf("       %s\n", titre);
+    printf("========================================\n\n");
+
+    fprintf(rapport, "%s\n\n", titre);
+
+    return 1;
+}
+
+static int saisir_identifiants(char *nom, char *pass)
+{
+    printf("Nom utilisateur : ");
+
+    if (!fgets(nom, TAILLE_UTILISATEUR, stdin))
+        return 0;
+
+    nom[strcspn(nom, "\n")] = '\0';
+
+    saisir_mot_de_passe(pass, TAILLE_MOTDEPASSE);
+
+    return 1;
+}
+
+static int connecter(int port)
+{
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (sock < 0) {
+        printf("[ERREUR] Creation du socket impossible.\n");
+        fflush(stdout);
+        return -1;
+    }
+
+    struct sockaddr_in serveur = {0};
+
+    serveur.sin_family = AF_INET;
+    serveur.sin_port = htons(port);
+
+    if (inet_pton(AF_INET, ADRESSE_SERVEUR,
+                  &serveur.sin_addr) <= 0) {
+        printf("[ERREUR] Adresse serveur invalide.\n");
+        close(sock);
+        return -1;
+    }
+
+    if (connect(sock, (struct sockaddr *)&serveur,
+                sizeof(serveur)) < 0) {
+        printf("[ERREUR] Connexion impossible au port %d.\n", port);
+        fflush(stdout);
+        close(sock);
+        return -1;
+    }
+
+    return sock;
+}
+
+static int authentifier(int sock, const char *nom, const char *pass)
+{
+    struct Identifiants id = {0};
+    int reponse;
+
+    snprintf(id.utilisateur, sizeof(id.utilisateur), "%s", nom);
+    snprintf(id.motdepasse, sizeof(id.motdepasse), "%s", pass);
+
+    if (!envoyer(sock, &id, sizeof(id))) {
+        printf("[ERREUR] Envoi des identifiants impossible.\n");
+        return 0;
+    }
+
+    memset(&id, 0, sizeof(id));
+
+    if (!recevoir(sock, &reponse, sizeof(reponse))) {
+        printf("[ERREUR] Pas de reponse pour l'authentification.\n");
+        return 0;
+    }
+
+    if (reponse != 1) {
+        printf("[ERREUR] Identifiants incorrects.\n");
+        return 0;
+    }
+
+    return 1;
+}
+
+static int tester_service(int sock, int service,
+                          const char *fichier, char *reponse)
+{
+    int taille;
+
+    if (!envoyer(sock, &service, sizeof(service))) {
+        printf("[ERREUR] Envoi de la demande impossible.\n");
+        return 0;
+    }
+
+    if (service == SERVICE_CONTENU) {
+        char nom[TAILLE_NOM_FICHIER] = {0};
+
+        if (!fichier) {
+            printf("[ERREUR] Nom de fichier manquant.\n");
+            return 0;
+        }
+
+        snprintf(nom, sizeof(nom), "%s", fichier);
+
+        if (!envoyer(sock, nom, sizeof(nom))) {
+            printf("[ERREUR] Envoi du nom de fichier impossible.\n");
+            return 0;
+        }
+    }
+
+    if (!recevoir(sock, &taille, sizeof(taille))) {
+        printf("[ERREUR] Le serveur n'a pas repondu au service.\n");
+        return 0;
+    }
+
+    if (taille < 0 || taille >= TAILLE_BUFFER) {
+        printf("[ERREUR] Taille de reponse invalide.\n");
+        return 0;
+    }
+
+    if (!recevoir(sock, reponse, (size_t)taille)) {
+        printf("[ERREUR] Reception des donnees impossible.\n");
+        return 0;
+    }
+
+    reponse[taille] = '\0';
+
+    return 1;
+}
+
+static void verifier_service(int sock, int service,
+                             const char *nom, const char *fichier,
+                             const char *motif)
+{
+    char reponse[TAILLE_BUFFER] = {0};
+
+    int ok = tester_service(sock, service, fichier, reponse);
+
+    if (ok && motif)
+        ok = strstr(reponse, motif) != NULL;
+
+    printf("[%s] %s\n", ok ? "REUSSI" : "ECHEC", nom);
+
+    if (ok)
+        printf("       %s\n", reponse);
+
+    fflush(stdout);
+
+    if (ok)
+        reussis++;
+    else
+        echoues++;
+}
+
 static void afficher_resultat(const char *nom, int ok,
                               const char *detail)
 {
-    const char *etat = ok ? "REUSSI" : "ECHEC";
+    printf("[%s] %s\n", ok ? "REUSSI" : "ECHEC", nom);
 
-    printf("[%s] %s\n", etat, nom);
+    fprintf(rapport, "[%s] %s\n",
+            ok ? "REUSSI" : "ECHEC", nom);
 
-    fprintf(rapport, "[%s] %s\n", etat, nom);
-
-    if (detail != NULL) {
+    if (detail) {
         printf("       %s\n", detail);
         fprintf(rapport, "       %s\n", detail);
     }
@@ -75,6 +228,7 @@ static void afficher_resultat(const char *nom, int ok,
     printf("\n");
     fprintf(rapport, "\n");
 
+    fflush(stdout);
     fflush(rapport);
 
     if (ok)
@@ -83,149 +237,6 @@ static void afficher_resultat(const char *nom, int ok,
         echoues++;
 }
 
-/* Ouvrir le rapport */
-static int ouvrir_rapport(const char *fichier, const char *titre)
-{
-    rapport = fopen(fichier, "w");
-
-    if (rapport == NULL) {
-        perror("Erreur ouverture rapport");
-        return 0;
-    }
-
-    printf("\n========================================\n");
-    printf("       %s\n", titre);
-    printf("========================================\n\n");
-
-    fprintf(rapport, "========================================\n");
-    fprintf(rapport, "       %s\n", titre);
-    fprintf(rapport, "========================================\n\n");
-
-    return 1;
-}
-
-/* Saisir les identifiants */
-static int saisir_identifiants(char *nom, char *motdepasse)
-{
-    printf("Nom utilisateur : ");
-
-    if (fgets(nom, TAILLE_UTILISATEUR, stdin) == NULL)
-        return 0;
-
-    nom[strcspn(nom, "\n")] = '\0';
-
-    saisir_mot_de_passe(motdepasse, TAILLE_MOTDEPASSE);
-
-    return 1;
-}
-
-/* Se connecter au serveur */
-static int connecter(int port)
-{
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-
-    if (sock < 0)
-        return -1;
-
-    struct sockaddr_in serveur;
-    memset(&serveur, 0, sizeof(serveur));
-
-    serveur.sin_family = AF_INET;
-    serveur.sin_port = htons(port);
-
-    if (inet_pton(AF_INET, ADRESSE_SERVEUR,
-                  &serveur.sin_addr) <= 0) {
-        close(sock);
-        return -1;
-    }
-
-    if (connect(sock, (struct sockaddr *)&serveur,
-                sizeof(serveur)) < 0) {
-        close(sock);
-        return -1;
-    }
-
-    return sock;
-}
-
-/* Authentification */
-static int authentifier(int sock, const char *nom,
-                        const char *motdepasse)
-{
-    struct Identifiants id;
-    memset(&id, 0, sizeof(id));
-
-    snprintf(id.utilisateur, sizeof(id.utilisateur), "%s", nom);
-    snprintf(id.motdepasse, sizeof(id.motdepasse), "%s", motdepasse);
-
-    if (!envoyer(sock, &id, sizeof(id))) {
-        memset(&id, 0, sizeof(id));
-        return 0;
-    }
-
-    memset(&id, 0, sizeof(id));
-
-    int reponse;
-
-    if (!recevoir(sock, &reponse, sizeof(reponse)))
-        return 0;
-
-    return reponse == 1;
-}
-
-/* Tester un service */
-static int tester_service(int sock, int service,
-                          const char *fichier, char *reponse)
-{
-    int choix = service;
-
-    if (!envoyer(sock, &choix, sizeof(choix)))
-        return 0;
-
-    if (service == SERVICE_CONTENU) {
-        char nom[TAILLE_NOM_FICHIER] = {0};
-
-        snprintf(nom, sizeof(nom), "%s", fichier);
-
-        if (!envoyer(sock, nom, sizeof(nom)))
-            return 0;
-    }
-
-    int taille;
-
-    if (!recevoir(sock, &taille, sizeof(taille)))
-        return 0;
-
-    if (taille < 0 || taille >= TAILLE_BUFFER)
-        return 0;
-
-    if (!recevoir(sock, reponse, (size_t)taille))
-        return 0;
-
-    reponse[taille] = '\0';
-
-    return 1;
-}
-
-/* Tester et enregistrer un service */
-static void verifier_service(int sock, int service,
-                             const char *nom,
-                             const char *fichier,
-                             const char *motif)
-{
-    char reponse[TAILLE_BUFFER] = {0};
-
-    int ok = tester_service(sock, service, fichier, reponse);
-
-    if (ok && motif != NULL)
-        ok = strstr(reponse, motif) != NULL;
-
-    afficher_resultat(nom, ok,
-                      ok ? reponse :
-                      "Erreur de communication ou resultat inattendu");
-}
-
-/* Fermer une connexion */
 static void fermer_connexion(int sock)
 {
     if (sock >= 0) {
@@ -235,7 +246,6 @@ static void fermer_connexion(int sock)
     }
 }
 
-/* Afficher le bilan */
 static void terminer_tests(void)
 {
     printf("\n========================================\n");
@@ -244,9 +254,7 @@ static void terminer_tests(void)
     printf("Tests reussis : %d\n", reussis);
     printf("Tests echoues : %d\n", echoues);
 
-    fprintf(rapport, "========================================\n");
-    fprintf(rapport, "              RESULTATS\n");
-    fprintf(rapport, "========================================\n");
+    fprintf(rapport, "\n========================================\n");
     fprintf(rapport, "Tests reussis : %d\n", reussis);
     fprintf(rapport, "Tests echoues : %d\n", echoues);
 

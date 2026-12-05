@@ -1,53 +1,99 @@
 
 #include "test_commun.h"
+#include <sys/wait.h>
 
-int main(void)
+static int client(const char *user, const char *pass, int numero)
 {
-    char utilisateur[TAILLE_UTILISATEUR];
-    char motdepasse[TAILLE_MOTDEPASSE];
+    char reponse[TAILLE_BUFFER];
 
-    if (!ouvrir_rapport("resultats_multiclient_monoserveur.txt",
-                       "TEST MULTICLIENT / MONOSERVEUR"))
-        return 1;
-
-   if (!saisir_identifiants(utilisateur, motdepasse)) {
-    fclose(rapport);
-    return 1;
-}
+    printf("[CLIENT %d] Connexion au serveur.\n", numero);
+    fflush(stdout);
 
     int sock = connecter(5000);
 
-    afficher_resultat("Connexion au serveur", sock >= 0, NULL);
-
     if (sock < 0)
-        goto fin;
+        return 0;
 
-    int ok = authentifier(sock, utilisateur, motdepasse);
-    afficher_resultat("Authentification", ok, NULL);
-
-    if (!ok) {
-        fermer_connexion(sock);
-        goto fin;
+    if (!authentifier(sock, user, pass)) {
+        printf("[CLIENT %d] Authentification echouee.\n", numero);
+        close(sock);
+        return 0;
     }
 
-    verifier_service(sock, SERVICE_DATE,
-                     "Service date et heure", NULL, NULL);
+    printf("[CLIENT %d] Authentification reussie.\n", numero);
+    printf("[CLIENT %d] Demande du service DATE.\n", numero);
+    fflush(stdout);
 
-    verifier_service(sock, SERVICE_LISTE,
-                     "Service liste des fichiers", NULL, NULL);
+    int ok = tester_service(sock, SERVICE_DATE, NULL, reponse);
 
-    verifier_service(sock, SERVICE_CONTENU,
-                     "Service lecture fichier",
-                     "fichier1.txt",
-                     "premier fichier");
-
-    verifier_service(sock, SERVICE_TEMPS,
-                     "Service temps ecoule", NULL, NULL);
+    if (ok)
+        printf("[CLIENT %d] Reponse : %s\n", numero, reponse);
 
     fermer_connexion(sock);
+    fflush(stdout);
 
-fin:
-    memset(motdepasse, 0, sizeof(motdepasse));
+    return ok;
+}
+
+int main(void)
+{
+    char user[TAILLE_UTILISATEUR];
+    char pass[TAILLE_MOTDEPASSE];
+
+    if (!ouvrir_rapport("resultats_multiclient_monoserveur.txt",
+                        "MULTICLIENT / MONOSERVEUR"))
+        return 1;
+
+    if (!saisir_identifiants(user, pass)) {
+        fclose(rapport);
+        return 1;
+    }
+
+    printf("\n========== SCENARIO ==========\n");
+    printf("Deux clients se connectent au meme serveur.\n");
+    printf("Les deux demandent le service DATE en parallele.\n");
+    printf("==============================\n\n");
+
+    fflush(stdout);
+
+    pid_t c1 = fork();
+
+    if (c1 == 0)
+        _exit(client(user, pass, 1) ? 0 : 1);
+
+    if (c1 < 0) {
+        perror("Erreur fork client 1");
+        memset(pass, 0, sizeof(pass));
+        terminer_tests();
+        return 1;
+    }
+
+    pid_t c2 = fork();
+
+    if (c2 == 0)
+        _exit(client(user, pass, 2) ? 0 : 1);
+
+    if (c2 < 0)
+        perror("Erreur fork client 2");
+
+    int s1 = 1, s2 = 1;
+
+    waitpid(c1, &s1, 0);
+
+    if (c2 > 0)
+        waitpid(c2, &s2, 0);
+
+    int ok = WIFEXITED(s1) && WEXITSTATUS(s1) == 0;
+
+    if (c2 > 0)
+        ok = ok && WIFEXITED(s2) && WEXITSTATUS(s2) == 0;
+    else
+        ok = 0;
+
+    afficher_resultat("Acces simultane de deux clients", ok, NULL);
+
+    memset(pass, 0, sizeof(pass));
     terminer_tests();
+
     return echoues == 0 ? 0 : 1;
 }
